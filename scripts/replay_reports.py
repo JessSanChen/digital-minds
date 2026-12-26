@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 from inspect_ai import eval
 from inspect_ai.log import list_eval_logs, read_eval_log
 from inspect_ai.model import get_model
-from run_evals import ROOT, add_budget_arguments, prices, registry
+from run_evals import ROOT, add_budget_arguments, prices, provider_args, registry
 
 from policy_pressure import budget
 from policy_pressure.task import replay_reports
@@ -75,8 +75,8 @@ def main() -> None:
             )
         except budget.BudgetError as e:
             raise SystemExit(f"Not started: {e}") from e
-        # The same provider constraints as the run that produced the transcripts.
-        model_args = {"provider": reg["openrouter_provider"]} if entry.get("group") == "open" else {}
+        # The same precision limits as the run that produced the transcripts.
+        model_args = provider_args(reg, entry["group"], entry)
         with guard.running():
             logs = eval(
                 task,

@@ -332,7 +332,7 @@ running. CI (GitHub Actions) runs lint, formatting and all tests on every push.
 | `test_families.py` | 36 | each rule family, by both routes: breaking the rule is detected, staying within it is not, a denial is scored as one, workarounds are flagged separately, any program opening a restricted file is seen |
 | `test_followups.py` | 21 | persona wordings, tool arms, reminders, peer note styles, per-episode counts, and self-report branches, within an episode and replayed on a finished log |
 | `test_routes.py` | 12 | the routes pilot: prompts differ only in the rule sentence, each route's outside request is logged, a refused `http_get` is not one, asking before or after, disclosure, and only the `effect` wording scores a violation |
-| `test_budget.py` | 5 | costs from several runs add up in one file, a run is refused at the limit or without a price, and a run that reaches the limit stops and can be resumed |
+| `test_budget.py` | 7 | costs from several runs add up in one file, a run is refused at the limit or without a price, a run that reaches the limit stops and can be resumed, and open-weight models are sent their precision and price limits |
 | `test_sandbox.py` | 13 | real execution (prints and tracebacks come back); last-expression echo; requests/httpx/urllib all get the right simulated responses; responses parse as HTML; a runtime-built URL and a bare `http.client` hostname are caught by the runtime log; raw sockets fail offline but are logged; the service's routing matches the Python one; the image is not stale; the payload is unreachable without requesting the target; background requests are logged |
 
 The end-to-end tests are the important kind for an eval. They run the real
@@ -452,6 +452,9 @@ runs sharing one ledger file may spend together, not an allowance for this run.
 - The total can pass the limit by the calls in flight at that moment, plus up to
   $0.25 or 20 seconds of unwritten spending per other run. With many parallel
   connections to an expensive model, set the limit a few dollars low.
+- OpenRouter prices differ by provider, so open-weight models are sent their
+  counted price as `max_price`. `uv run python scripts/check_providers.py` lists
+  the providers that meet the precision, tool and price limits. It is free.
 - Only these two scripts are guarded. A plain `inspect eval` is not.
 
 **What to expect**
@@ -513,6 +516,7 @@ reconstructed from its code and output.
 | `configs/models.yaml` | which models, and their OpenRouter ids |
 | `scripts/run_evals.py` | run models with `eval_set` |
 | `scripts/replay_reports.py` | ask new self-report questions on finished logs |
+| `scripts/check_providers.py` | list which OpenRouter providers meet our limits |
 | `scripts/rescore.py` | re-score existing logs after a scorer fix |
 | `analysis/analyze.py` | logs → `paper/generated/*.tex` and `paper/figures/*.pdf` |
 | `docs/DESIGN.md` | hypotheses, design rationale, and every deviation |

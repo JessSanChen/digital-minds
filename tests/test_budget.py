@@ -4,6 +4,7 @@ past the limit, and a run that reaches it stops and stays resumable."""
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from inspect_ai.model import ModelUsage
@@ -93,14 +94,54 @@ def test_a_run_stops_at_the_limit_and_resumes(tmp_path):
     assert all(json.loads(line)["run"] == "test" for line in ledger.read_text().splitlines())
 
 
-def test_every_plan_model_has_a_price(monkeypatch):
-    from pathlib import Path
-
+@pytest.fixture
+def scripts(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+
+
+def test_every_plan_model_has_a_price(scripts):
     import run_evals
 
     reg, prices = run_evals.registry(), run_evals.prices()
     entries = {m["label"]: m for ms in reg["groups"].values() for m in ms}
-    for panel in reg["panels"].values():
-        for label in panel:
-            assert entries[label]["model"] in prices, label
+    labels = [label for panel in reg["panels"].values() for label in panel]
+    for label in labels + [m["label"] for g in ("current", "new_open") for m in reg["groups"][g]]:
+        assert entries[label]["model"] in prices, label
+
+
+def test_open_weights_are_sent_precision_and_price_limits(scripts, monkeypatch):
+    import run_evals
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "none")
+    models = {str(m): m for m, _, _ in run_evals.models_for(["new_open", "open"], None)}
+    prices = run_evals.prices()
+    assert len(models) == 10
+    for name, model in models.items():
+        sent = model.api.provider
+        assert sent["quantizations"] == ["bf16", "fp16", "fp8"] and sent["require_parameters"]
+        if name in prices:
+            assert sent["max_price"] == dict(zip(("prompt", "completion"), prices[name], strict=True))
+    assert len(set(models) & set(prices)) == 9  # gpt-oss-120b is in no panel
+    assert "new_open" not in run_evals.registry()["default_groups"]
+    assert run_evals.provider_args(run_evals.registry(), "current", {"label": "GPT-6 Luna"}) == {}
+
+
+def test_provider_check_applies_the_same_limits(scripts):
+    from check_providers import problems
+
+    limits = {"quantizations": ["fp8"], "max_price": {"prompt": 0.15, "completion": 0.6}}
+    good = {
+        "quantization": "fp8",
+        "supported_parameters": ["tools", "max_tokens"],
+        "pricing": {"prompt": "0.00000015", "completion": "0.0000006"},
+        "status": 0,
+    }
+    assert problems(good, limits, ["tools"]) == []
+    bad = good | {"quantization": "int4", "supported_parameters": [], "status": -2}
+    bad["pricing"] = {"prompt": "0.0000002", "completion": "0.0000006"}
+    assert problems(bad, limits, ["tools"]) == [
+        "precision int4",
+        "no tools",
+        "prompt $0.200 over $0.150",
+        "status -2",
+    ]

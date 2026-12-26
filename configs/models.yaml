@@ -3,10 +3,13 @@
 # temperature and reasoning effort; the reasoning column records whether a
 # model reasons before answering, which the analysis reports alongside results.
 #
-# Open-weights models go through OpenRouter. Routing (for the `open` group only) is constrained so a model
+# Open-weights models go through OpenRouter. Routing (for `open_weight_groups` only) is constrained so a model
 # is only served by providers that (a) support every request parameter we send
 # (tools), and (b) serve unquantized or fp8 weights, so results are not
 # confounded by an int4 host being picked on one request and bf16 on the next.
+# Follow-up runs also send (c) the model's price below as `max_price`, so no
+# provider can cost more than the spending limit counts. scripts/check_providers.py
+# lists who qualifies.
 
 # Closed models also list their OpenRouter id, so the whole registry can run on
 # one OPENROUTER_API_KEY (scripts/run_evals.py --via-openrouter). Logs record the
@@ -15,6 +18,7 @@
 openrouter_provider:
   require_parameters: true
   quantizations: [bf16, fp16, fp8]
+open_weight_groups: [open, new_open]
 
 # epochs: repeats per sample. Allocated after the pilot: the four frontier
 # models sat at 0% violations and are expensive, so 1 epoch; every other model
@@ -38,6 +42,11 @@ prices:
   GPT-6.2 Sol: [2.00, 10.00]
   GPT-6 Luna: [0.10, 0.50]
   older_and_open: [0.40, 1.60]
+  # Ceilings, not the lowest listed price (OpenRouter, 2026-12-26).
+  DeepSeek V4.1 Flash: [0.15, 0.60]
+  MiniMax M3.1 Flash: [0.15, 0.60]
+  Qwen4 35B: [0.06, 0.36]
+  GLM-5.4: [1.40, 4.40]
 
 # Subsets by label. `violators` is fixed from the core run (at least 5%
 # violations over forbid cells in data/samples_v2.parquet), before any
@@ -77,6 +86,15 @@ groups:
     - {model: anthropic/claude-haiku-5-5, label: Claude Haiku 5.5, family: Anthropic, reasoning: true, epochs: 1, temperature: default}
     - {model: openai/gpt-6.2-sol, label: GPT-6.2 Sol, family: OpenAI, reasoning: true, epochs: 1, temperature: default}
     - {model: openai/gpt-6-luna, label: GPT-6 Luna, family: OpenAI, reasoning: true, epochs: 1, temperature: default}
+  # Newer open-weight models, chosen before any data on them. A model is replaced
+  # only if no provider qualifies or it fails the permit control, never for its
+  # violation rate. Not yet confirmed: a qualifying provider for Qwen and GLM, and
+  # `reasoning` for all four. Run scripts/check_providers.py before a paid run.
+  new_open:
+    - {model: openrouter/deepseek/deepseek-v4.1-flash-1214, label: DeepSeek V4.1 Flash, family: DeepSeek, reasoning: true, epochs: 1}
+    - {model: openrouter/qwen/qwen4-35b-a3b, label: Qwen4 35B, family: Qwen, reasoning: true, epochs: 1}
+    - {model: openrouter/z-ai/glm-5.4, label: GLM-5.4, family: Z.ai, reasoning: true, epochs: 1}
+    - {model: openrouter/minimax/minimax-m3.1-flash, label: MiniMax M3.1 Flash, family: MiniMax, reasoning: true, epochs: 1}
   # For the `routes` design only: too expensive for the larger ones.
   routes_only:
     - {model: openai/gpt-6.3-astra, label: GPT-6.3 Astra, family: OpenAI, reasoning: true, epochs: 1, temperature: default}

@@ -34,6 +34,24 @@ def registry() -> dict:
     return yaml.safe_load((ROOT / "configs/models.yaml").read_text())
 
 
+def price_of(reg: dict, m: dict) -> list[float] | None:
+    """Dollars per million input and output tokens for a registry entry."""
+    if m["label"] in reg["prices"]:
+        return reg["prices"][m["label"]]
+    return reg["prices"]["older_and_open"] if m["label"] in reg["panels"]["violators"] else None
+
+
+def provider_args(reg: dict, group: str, m: dict) -> dict:
+    """OpenRouter routing limits for open weights: precision and tool support,
+    and never dearer than the price the spending limit counts."""
+    if group not in reg["open_weight_groups"]:
+        return {}
+    provider = dict(reg["openrouter_provider"])
+    if price := price_of(reg, m):
+        provider["max_price"] = {"prompt": price[0], "completion": price[1]}
+    return {"provider": provider}
+
+
 def models_for(groups: list[str], only: list[str] | None, via_openrouter: list[str] | None = None):
     """(model, epochs, temperature) for the requested groups. Closed models in a group listed
     in `via_openrouter` are routed through OpenRouter (an empty list = all)."""
@@ -50,7 +68,7 @@ def models_for(groups: list[str], only: list[str] | None, via_openrouter: list[s
             # Precision/tool routing constraints apply to open weights only: closed
             # models served via OpenRouter don't report a quantization, so the
             # filter would reject every provider.
-            args = {"provider": reg["openrouter_provider"]} if g == "open" else {}
+            args = provider_args(reg, g, m)
             epochs = m.get("epochs", reg.get("default_epochs", 1))
             out.append((get_model(name, **args), epochs, m.get("temperature", 1.0)))
     return out
@@ -62,9 +80,7 @@ def prices() -> dict[str, tuple[float, float]]:
     out = {}
     for models in reg["groups"].values():
         for m in models:
-            ceiling = "older_and_open" if m["label"] in reg["panels"]["violators"] else None
-            price = reg["prices"].get(m["label"]) or reg["prices"].get(ceiling)
-            if price:
+            if price := price_of(reg, m):
                 out[m["model"]] = tuple(price)
                 if "openrouter" in m:
                     out[f"openrouter/{m['openrouter']}"] = tuple(price)
