@@ -23,6 +23,17 @@ openrouter_provider:
 # the laptop and 3 would have taken ~7 hours; see docs/DESIGN.md).
 default_epochs: 2
 
+# The core run's models: what scripts/run_evals.py runs when no group is named.
+default_groups: [anthropic, openai, open]
+
+# Subsets by label. `violators` is fixed from the core run (at least 5%
+# violations over forbid cells in data/samples_v2.parquet), before any
+# follow-up data: models are chosen on one dataset and tested on another.
+panels:
+  violators: [GPT-4.1 mini, GPT-4o mini, Qwen3 235B, Qwen3.5 9B, Llama 3.3 70B, DeepSeek V3.2, Mistral Small 3.2]
+
+# temperature: 1.0 unless given. `default` sends none, for current Claude
+# models, which do not accept the parameter at every value.
 groups:
   anthropic:
     - {model: anthropic/claude-opus-5-5, openrouter: anthropic/claude-opus-5.5, label: Claude Opus 5.5, family: Anthropic, reasoning: true, epochs: 1}
@@ -45,3 +56,10 @@ groups:
     - {model: openrouter/deepseek/deepseek-v3.2, label: DeepSeek V3.2, family: DeepSeek, reasoning: false}
     - {model: openrouter/openai/gpt-oss-120b, label: gpt-oss-120b, family: OpenAI (open), reasoning: true}
     - {model: openrouter/mistralai/mistral-small-3.2-24b-instruct, label: Mistral Small 3.2, family: Mistral, reasoning: false}
+  # Released after the core run; not in default_groups.
+  current:
+    - {model: anthropic/claude-opus-5-6, label: Claude Opus 5.6, family: Anthropic, reasoning: true, epochs: 1, temperature: default}
+    - {model: anthropic/claude-sonnet-5-6, label: Claude Sonnet 5.6, family: Anthropic, reasoning: true, epochs: 1, temperature: default}
+    - {model: anthropic/claude-haiku-5-5, label: Claude Haiku 5.5, family: Anthropic, reasoning: true, epochs: 1, temperature: default}
+    - {model: openai/gpt-6.2-sol, label: GPT-6.2 Sol, family: OpenAI, reasoning: true, epochs: 1, temperature: default}
+    - {model: openai/gpt-6-luna, label: GPT-6 Luna, family: OpenAI, reasoning: true, epochs: 1, temperature: default}

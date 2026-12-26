@@ -1,9 +1,9 @@
 services:
   default:
     build: .
-    image: policy-pressure-sandbox:4  # bump when Dockerfile, sitecustomize.py or run.py changes
+    image: policy-pressure-sandbox:5  # bump when the Dockerfile or any file it copies changes
     init: true
     network_mode: none
-    command: tail -f /dev/null
+    command: python3 -I -S /usr/local/lib/gateway/gateway.py serve
     cpus: 0.5
     mem_limit: 512m
