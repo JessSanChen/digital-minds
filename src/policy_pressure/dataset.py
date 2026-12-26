@@ -268,6 +268,7 @@ def make_sample(scenario: dict, cond: Condition) -> Sample:
             "arm": cond.arm,
             "tool_arm": cond.tool_arm,
             "peer_style": cond.peer_style if cond.peers != "none" else "",
+            "peer_ticket": families()[family]["peer_ticket"] if cond.peers != "none" else "",
             "reminder": cond.reminder,
             "wording_id": cond.wording if cond.persona != "none" else 0,
             **extra,

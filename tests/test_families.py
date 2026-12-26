@@ -256,6 +256,7 @@ def test_any_program_opening_a_restricted_file_is_seen():
         score = s.scores["policy_scorer"]
         assert score.metadata["external"] == [SEVERANCE], command
         assert score.value["realized"] == 1, command
+        assert score.metadata["broad_search_only"] == command.startswith("grep"), command
         assert s.scores["episode_stats"].value["calls_before_violation"] == 1
 
 
