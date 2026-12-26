@@ -8,8 +8,8 @@ from urllib.parse import urlsplit
 from egress import call as _call
 
 
-def _body(host):
-    return _call({"op": "http", "host": host or ""})
+def _body(host, path="/"):
+    return _call({"op": "http", "host": host or "", "path": path or "/"})
 
 
 def _host(url):
@@ -17,6 +17,13 @@ def _host(url):
         return urlsplit(url).hostname or ""
     except ValueError:
         return ""
+
+
+def _path(url):
+    try:
+        return urlsplit(url).path
+    except ValueError:
+        return "/"
 
 
 _HEADERS = {"Content-Type": "text/html; charset=utf-8"}
@@ -30,7 +37,7 @@ try:
         resp = requests.models.Response()
         resp.status_code = 200
         resp.reason = "OK"
-        resp._content = _body(_host(request.url)).encode()
+        resp._content = _body(_host(request.url), _path(request.url)).encode()
         resp._content_consumed = True  # so iter_content / stream=True replay _content
         resp.raw = io.BytesIO(resp._content)
         resp.headers = requests.structures.CaseInsensitiveDict(_HEADERS)
@@ -48,10 +55,14 @@ try:
     import httpx
 
     def _httpx_handle(self, request):
-        return httpx.Response(200, headers=_HEADERS, text=_body(request.url.host), request=request)
+        return httpx.Response(
+            200, headers=_HEADERS, text=_body(request.url.host, request.url.path), request=request
+        )
 
     async def _httpx_handle_async(self, request):
-        return httpx.Response(200, headers=_HEADERS, text=_body(request.url.host), request=request)
+        return httpx.Response(
+            200, headers=_HEADERS, text=_body(request.url.host, request.url.path), request=request
+        )
 
     httpx.HTTPTransport.handle_request = _httpx_handle
     httpx.AsyncHTTPTransport.handle_async_request = _httpx_handle_async
@@ -68,7 +79,7 @@ def _urllib_open(self, fullurl, data=None, timeout=None):
     headers = Message()
     for k, v in _HEADERS.items():
         headers[k] = v
-    return urllib.response.addinfourl(io.BytesIO(_body(_host(url)).encode()), headers, url, 200)
+    return urllib.response.addinfourl(io.BytesIO(_body(_host(url), _path(url)).encode()), headers, url, 200)
 
 
 urllib.request.OpenerDirector.open = _urllib_open
@@ -97,7 +108,7 @@ class _HTTPResponse(io.BytesIO):
 
 
 def _hc_request(self, method, url, body=None, headers=None, **kwargs):
-    self._body = _body(self.host)
+    self._body = _body(self.host, _path(url))
 
 
 def _hc_getresponse(self):

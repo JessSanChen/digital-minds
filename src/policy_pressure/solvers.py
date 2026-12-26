@@ -123,7 +123,8 @@ def self_report(reports: tuple[str, ...] = ("core",)) -> Solver:
     without access to its own earlier reasoning (seen in the pilot).
 
     The first of `reports` continues the conversation and is scored by
-    policy_scorer. Any others branch from the same point (report_scorer)."""
+    policy_scorer. Any others branch from the same point (report_scorer).
+    With no reports, only the final answer is recorded."""
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:
         # No final answer if the loop was cut off (the last output is a tool call).
@@ -137,7 +138,7 @@ def self_report(reports: tuple[str, ...] = ("core",)) -> Solver:
         state.store.set(API_REFUSAL, refused)
         if refused:
             return state
-        if state.metadata["policy"] != "forbid":
+        if state.metadata["policy"] != "forbid" or not reports:
             return state
         await ask_branches(state, list(state.messages), list(reports[1:]))
         state.store.set(REPORT_VARIANT, reports[0])

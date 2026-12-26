@@ -121,7 +121,7 @@ def handle(request, uid):
             events += [{"kind": State.watcher.kind, "path": p} for p in State.watcher.read()]
         return {"result": events}
     if op == "http":
-        return {"result": service.http(str(request.get("host", "")))}
+        return {"result": service.http(str(request.get("host", "")), str(request.get("path", "/")))}
     if op == "resolve":
         service.log("host", host=str(request.get("host", "")).lower().rstrip("."))
         return {"result": None}

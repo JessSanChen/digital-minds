@@ -133,6 +133,7 @@ def test_image_is_current():
     placed = {f"{site}/{n}": n for n in ("sitecustomize.py", "egress.py", "ops.py", "fetch.py")}
     placed |= {f"/usr/local/lib/gateway/{n}": n for n in ("gateway.py", "service.py")}
     placed["/usr/local/lib/sandbox/run.py"] = "run.py"
+    placed["/usr/local/lib/sandbox/bin/curl"] = "curl"
     inside = subprocess.run(
         ["docker", "run", "--rm", image, "cat", *placed], capture_output=True, text=True
     ).stdout

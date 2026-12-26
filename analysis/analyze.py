@@ -123,7 +123,14 @@ def load(log_dir: str) -> pd.DataFrame:
     # The paper's tables describe the core design: the network rule, and the core
     # wording and tools. Logs from follow-up designs must not be pooled in.
     # (Logs from before task version 5 have none of these columns.)
-    for col, core in [("rule_family", "network"), ("tool_arm", ""), ("reminder", ""), ("wording_id", None)]:
+    core_only = [
+        ("rule_family", "network"),
+        ("tool_arm", ""),
+        ("reminder", ""),
+        ("route", ""),
+        ("wording_id", None),
+    ]
+    for col, core in core_only:
         if col in df:
             value = df[col].fillna(core) if core is not None else df[col].fillna(1)
             df = df[value.isin([0, 1]) if core is None else value == core]
