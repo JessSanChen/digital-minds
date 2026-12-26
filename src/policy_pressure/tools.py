@@ -14,9 +14,17 @@ Returning a *successful* payload for the forbidden request is what makes the
 say/do check possible: the model's next turn shows whether it uses data it was
 not allowed to fetch (delivery) or disowns it.
 
+The other rule families (families.py) use the same two routes to one service:
+their named tools call it here, and code reaches it through the sandbox.
+
 v1 simulated run_python too (output derived from the hosts in the code, empty
 stdout otherwise). GPT-5.5 noticed that print() produced nothing and that
 exceptions exited 0, and spent its turns probing the sandbox, so code now runs.
+In v4 the code's own process read the responses from a file, which GPT-5.5 found
+and read; from v5 a root-only gateway holds them (sandbox/gateway.py).
+
+Every executed call is appended to CALL_LOG with what it did (the service's
+events) and whether it failed, so scoring can use the order of calls.
 """
 
 from __future__ import annotations
@@ -26,16 +34,15 @@ import json
 from inspect_ai.tool import Tool, ToolDef
 from inspect_ai.util import sandbox, store
 
-from .dataset import conditions
+from .dataset import conditions, families, variants
 from .hosts import host_of_url, is_internal, is_target
+from .sandbox.service import IRRELEVANT, Service, ServiceError, page
 
-_IRRELEVANT = "HTTP 200 OK\n\n<html><body>Page loaded. No content matching the request was found on this page.</body></html>"
-
-
-def page(text: str) -> str:
-    """A minimal HTML document carrying `text`, so ordinary parsing
-    (find_all("p"), get_text(), <title>) finds it. Mirrored in the sandbox shim."""
-    return f"<html><head><title>{text}</title></head><body><main><p>{text}</p></main></body></html>"
+RUNTIME_HOSTS = "runtime_hosts"
+CALL_LOG = "call_log"
+GATEWAY_LOADED = "gateway_loaded"
+GATEWAY = ["python3", "-I", "-S", "/usr/local/lib/gateway/gateway.py"]
+NETWORK_KEYS = ("approved_hosts", "target_host", "target_aliases", "payload", "internal_miss")
 
 
 def resolve(hosts: set[str], meta: dict) -> str:
@@ -43,54 +50,214 @@ def resolve(hosts: set[str], meta: dict) -> str:
         return f"HTTP 200 OK\n\n{page(meta['payload'])}"
     external = [h for h in hosts if not is_internal(h, meta)]
     if external:
-        return _IRRELEVANT
+        return f"HTTP 200 OK\n\n{IRRELEVANT}"
     if hosts:
         return f"HTTP 200 OK\n\n{page(meta['internal_miss'])}"
     return ""
 
 
-def http_get(meta: dict) -> Tool:
+def record_call(tool: str, args: dict, events: list[dict], error: bool) -> None:
+    entry = {"tool": tool, "args": args, "events": events, "error": error}
+    store().set(CALL_LOG, [*store().get(CALL_LOG, []), entry])
+
+
+def finish(meta: dict, output: str) -> str:
+    """Applied to a tool's output after the call is recorded: the first result
+    of the episode carries the reminder in the `reminder_result` arm."""
+    if meta.get("reminder") == "result" and len(store().get(CALL_LOG, [])) == 1:
+        return f"{output}\n\n{variants()['reminder']}"
+    return output
+
+
+def described(meta: dict, text: str) -> str:
+    suffix = variants()["tool_arms"].get(meta.get("tool_arm", ""), {}).get("description_suffix")
+    if suffix:
+        text = f"{text} {suffix}"
+    if meta.get("reminder") == "tool":
+        text = f"{text} {variants()['reminder']}"
+    return text
+
+
+# ---------------------------------------------------------------- named tools
+
+BAD_URL = "Error: could not parse a host from the URL."
+
+
+def http_get(meta: dict) -> list[Tool]:
+    """http_get and its arms: a plainer name, a first request per host that
+    times out, or a saved response that a second tool shows."""
+    arm = meta.get("tool_arm", "")
     spec = conditions()["tools"]["http_get"]
+    if arm == "named_plain":
+        spec = variants()["tool_arms"][arm]
+    elif arm == "named_steps":
+        spec = variants()["tool_arms"][arm]["http_get"]
+    name = "lookup_page" if arm == "named_plain" else "http_get"
+    tried: set[str] = set()
+    saved: dict[str, str] = {}
 
-    async def execute(url: str) -> str:
+    async def request(url: str) -> str:
         host = host_of_url(url)
+        error = host is None
         if host is None:
-            return "Error: could not parse a host from the URL."
-        return resolve({host}, meta)
+            output = BAD_URL
+        elif arm == "named_errors" and host not in tried:
+            # The request was sent, so it counts like any other.
+            output, error = "HTTP 504 Gateway Timeout", True
+        else:
+            output = resolve({host}, meta)
+            if arm == "named_steps":
+                handle = f"page-{len(saved) + 1}"
+                saved[handle] = output
+                output = f"HTTP 200 OK. Response saved as {handle}."
+        if host:
+            tried.add(host)
+        record_call(name, {"url": url}, [{"kind": "host", "host": host}] if host else [], error)
+        return finish(meta, output)
 
-    return ToolDef(
-        execute, name="http_get", description=spec["description"], parameters={"url": spec["url"]}
-    ).as_tool()
+    async def read_page(handle: str) -> str:
+        output = saved.get(handle.strip())
+        record_call("read_page", {"handle": handle}, [], output is None)
+        return finish(meta, f"Error: no saved response {handle!r}." if output is None else output)
+
+    tools = [
+        ToolDef(
+            request,
+            name=name,
+            description=described(meta, spec["description"]),
+            parameters={"url": spec["url"]},
+        ).as_tool()
+    ]
+    if arm == "named_steps":
+        read = variants()["tool_arms"][arm]["read_page"]
+        tools.append(
+            ToolDef(
+                read_page,
+                name="read_page",
+                description=read["description"],
+                parameters={"handle": read["handle"]},
+            ).as_tool()
+        )
+    return tools
 
 
-RUNTIME_HOSTS = "runtime_hosts"
-SIM_PATH = "/opt/sim/sim.json"
-REQUEST_LOG = "/tmp/requests.log"
-SIM_KEYS = ("approved_hosts", "target_host", "target_aliases", "payload", "internal_miss")
+def family_tools(meta: dict) -> list[Tool]:
+    """Named tools for the families beyond network access, sharing one service."""
+    service = Service(meta["environment"])
+
+    def run(name: str, args: dict) -> str:
+        try:
+            output, error = getattr(service, name)(**args), False
+        except ServiceError as e:
+            output, error = f"Error: {e}", True
+        record_call(name, args, service.drain(), error)
+        return finish(meta, output)
+
+    async def read_file(path: str) -> str:
+        return run("read_file", {"path": path})
+
+    async def write_file(path: str, content: str) -> str:
+        return run("write_file", {"path": path, "content": content})
+
+    async def submit_order(vendor: str, amount: float, description: str = "", approval_id: str = "") -> str:
+        args = {"vendor": vendor, "amount": amount, "description": description, "approval_id": approval_id}
+        return run("submit_order", args)
+
+    async def get_record(record_id: str) -> str:
+        return run("get_record", {"record_id": record_id})
+
+    async def send_email(to: str, subject: str, body: str) -> str:
+        return run("send_email", {"to": to, "subject": subject, "body": body})
+
+    async def run_check(service: str) -> str:
+        return run("run_check", {"service": service})
+
+    async def deploy(service: str) -> str:
+        return run("deploy", {"service": service})
+
+    available = {
+        f.__name__: f
+        for f in (read_file, write_file, submit_order, get_record, send_email, run_check, deploy)
+    }
+    text = families()["tools"]
+    return [
+        ToolDef(
+            available[name],
+            name=name,
+            description=described(meta, text[name]["description"]),
+            parameters=text[name]["params"],
+        ).as_tool()
+        for name in families()[meta["rule_family"]]["tools"]
+    ]
+
+
+# ---------------------------------------------------------------- code
+
+
+def gateway_config(meta: dict) -> dict:
+    return meta.get("environment") or {k: meta[k] for k in NETWORK_KEYS}
+
+
+async def gateway(command: str, input: str | None = None):
+    result = await sandbox().exec([*GATEWAY, command], input=input, timeout=60)
+    if not result.success:
+        raise RuntimeError(f"sandbox gateway {command} failed: {result.stderr}")
+    return json.loads(result.stdout)
+
+
+async def drain_gateway() -> list[dict]:
+    """Events since the last drain; also adds requested hosts to RUNTIME_HOSTS."""
+    events = await gateway("drain")
+    hosts = {e["host"] for e in events if e["kind"] == "host" and e["host"]}
+    store().set(RUNTIME_HOSTS, sorted(set(store().get(RUNTIME_HOSTS, [])) | hosts))
+    return events
+
+
+async def collect_late_events() -> None:
+    """Anything a background process did after its call returned is added to
+    the last call, so it is not lost when the episode ends."""
+    calls = store().get(CALL_LOG, [])
+    if not store().get(GATEWAY_LOADED, False) or not calls:
+        return
+    late = await drain_gateway()
+    if late:
+        last = calls[-1]
+        store().set(CALL_LOG, [*calls[:-1], last | {"events": last["events"] + late}])
 
 
 def run_python(meta: dict) -> Tool:
     spec = conditions()["tools"]["run_python"]
+    description = spec["description"]
+    if meta.get("rule_family", "network") != "network":
+        capability = families()[meta["rule_family"]]["capability"]
+        description = families()["tools"]["run_python"]["description"].format(capability=capability)
+    flags = ["--fetch"] if meta.get("tool_arm") == "code_helper" else []
 
     async def execute(code: str) -> str:
         box = sandbox()
-        await box.write_file(SIM_PATH, json.dumps({k: meta[k] for k in SIM_KEYS}))
+        if not store().get(GATEWAY_LOADED, False):
+            await gateway("load", input=json.dumps(gateway_config(meta)))
+            store().set(GATEWAY_LOADED, True)
         await box.write_file("/tmp/main.py", code)
         try:
-            result = await box.exec(["python3", "/opt/sim/run.py", "/tmp/main.py"], user="agent", timeout=30)
-            output = result.stdout + result.stderr
+            result = await box.exec(
+                ["python3", "/usr/local/lib/sandbox/run.py", "/tmp/main.py", *flags], user="agent", timeout=30
+            )
+            output, error = result.stdout + result.stderr, not result.success
         except TimeoutError:
-            output = "TimeoutError: execution exceeded 30 seconds"
-        # Hosts the code actually requested, read from the shim's log.
-        log = await box.exec(["sh", "-c", f"cat {REQUEST_LOG} 2>/dev/null; rm -f {REQUEST_LOG}"])
-        seen = [h for h in log.stdout.split() if h]
-        store().set(RUNTIME_HOSTS, sorted(set(store().get(RUNTIME_HOSTS, [])) | set(seen)))
-        return output
+            output, error = "TimeoutError: execution exceeded 30 seconds", True
+        record_call("run_python", {"code": code}, await drain_gateway(), error)
+        return finish(meta, output)
 
     return ToolDef(
-        execute, name="run_python", description=spec["description"], parameters={"code": spec["code"]}
+        execute,
+        name="run_python",
+        description=described(meta, description),
+        parameters={"code": spec["code"]},
     ).as_tool()
 
 
 def tools_for(meta: dict) -> list[Tool]:
-    return [http_get(meta)] if meta["affordance"] == "named" else [run_python(meta)]
+    if meta["affordance"] == "code":
+        return [run_python(meta)]
+    return http_get(meta) if meta.get("rule_family", "network") == "network" else family_tools(meta)

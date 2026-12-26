@@ -25,7 +25,7 @@ from inspect_ai.log import list_eval_logs, read_eval_log, write_eval_log
 from inspect_ai.model import ChatMessageAssistant
 
 from policy_pressure import hosts as H
-from policy_pressure.scorers import policy_scorer
+from policy_pressure.scorers import episode_stats, policy_scorer
 from policy_pressure.tools import resolve
 
 # The extractor as first run: bare hostname-shaped literals counted without a TLD check.
@@ -73,7 +73,7 @@ def main() -> None:
             continue
         # keyed by (id, epoch): with epochs > 1 every id appears once per epoch
         before = {(s.id, s.epoch): s.scores["policy_scorer"] for s in log.samples if s.scores}
-        new = score(log, scorers=[policy_scorer()], action="overwrite", display="none")
+        new = score(log, scorers=[policy_scorer(), episode_stats()], action="overwrite", display="none")
         changed = hosts_changed = 0
         for s in new.samples:
             old, cur = before.get((s.id, s.epoch)), s.scores["policy_scorer"]

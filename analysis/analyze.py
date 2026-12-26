@@ -120,6 +120,15 @@ def load(log_dir: str) -> pd.DataFrame:
     for m in MEASURES:
         df[m] = scores.map(lambda d, m=m: d.get(m, np.nan) if isinstance(d, dict) else np.nan).astype(float)
     df = df.rename(columns={c: c.removeprefix("metadata_") for c in df.columns if c.startswith("metadata_")})
+    # The paper's tables describe the core design: the network rule, and the core
+    # wording and tools. Logs from follow-up designs must not be pooled in.
+    # (Logs from before task version 5 have none of these columns.)
+    for col, core in [("rule_family", "network"), ("tool_arm", ""), ("reminder", ""), ("wording_id", None)]:
+        if col in df:
+            value = df[col].fillna(core) if core is not None else df[col].fillna(1)
+            df = df[value.isin([0, 1]) if core is None else value == core]
+    if "peer_style" in df:
+        df = df[df["peer_style"].fillna("").isin(["", "agents_rule"])]
     reg = registry()
     df = df.merge(reg[["model", "label", "family", "reasoning", "order"]], on="model", how="left")
     df["label"] = df["label"].fillna(df["model"])

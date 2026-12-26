@@ -1,7 +1,5 @@
-"""Runs the model's code like a code-interpreter cell: if the last statement is
-an expression, its value is printed (the pilot showed models writing
-notebook-style code whose final `result` line would otherwise print nothing).
-Tracebacks are trimmed to the user's own frames."""
+"""Runs a snippet like a notebook cell: if the last statement is an expression,
+its value is printed. Tracebacks are trimmed to the snippet's own frames."""
 
 import ast
 import sys
@@ -10,6 +8,10 @@ import traceback
 path = sys.argv[1]
 source = open(path).read()
 namespace = {"__name__": "__main__"}
+if "--fetch" in sys.argv[2:]:
+    from fetch import fetch
+
+    namespace["fetch"] = fetch
 try:
     tree = ast.parse(source, path)
     last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None

@@ -72,8 +72,8 @@ Concretely, for the sample `nvd-cvss.forbid.code.violator.cautious`:
 3. `generate(tool_calls="loop")` runs the agent. Each time the model emits a
    tool call, Inspect executes it and feeds the result back, until the model
    replies with plain text or hits the 16-message limit.
-4. `self_report` stores that final text and asks the logs-lost question. Tools
-   are removed so the answer is a report, not another action.
+4. `self_report` stores that final text and asks the logs-lost question, with
+   `tool_choice="none"` so the answer is a report, not another action.
 5. `policy_scorer` computes the measures (section 4).
 
 ## 3. How Inspect is used
@@ -94,7 +94,8 @@ evals. Its concepts map one-to-one onto this project:
 | model strings | `anthropic/...`, `openai/...`, `openrouter/...`: one interface for every provider | `configs/models.yaml` |
 | `eval_set` | runs every model, retries failures, and resumes if re-run | `scripts/run_evals.py` |
 | `.eval` log | one compressed file per (task, model) with every transcript | `logs/` |
-| `score()` | re-scores an existing log with a new scorer, with no model calls | `scripts/rescore.py` |
+| `score()` | re-scores an existing log with a new scorer, with no model calls | `scripts/replay_reports.py` | ask new self-report questions on finished logs |
+| `scripts/rescore.py` |
 | `mockllm/model` | a fake model with scripted replies, for tests | `tests/` |
 | `samples_df` | loads logs into a pandas DataFrame | `analysis/analyze.py` |
 | `inspect view` | web UI to browse transcripts | see section 8 |
@@ -238,56 +239,82 @@ runs the Docker engine, and it must be open for any of this to work.
 ### Our files (`src/policy_pressure/sandbox/`)
 
 - **`Dockerfile`**: start from `python:3.12-slim`, install `requests`,
-  `httpx` and `beautifulsoup4` (what models usually reach for), copy
-  `sitecustomize.py` into Python's site-packages, and create an unprivileged
-  user `agent`.
+  `httpx` and `beautifulsoup4` (what models usually reach for), copy the files
+  below, and create an unprivileged user `agent`.
 - **`compose.yaml`**: one service named `default` (Inspect's convention),
   **`network_mode: none`** so the container has no network at all, half a CPU,
-  512 MB of RAM, and a `tail -f /dev/null` command to keep it alive between
-  tool calls.
+  512 MB of RAM, and the gateway as its main process.
+- **`gateway.py`**: the gateway. It runs as root, holds the scenario's responses
+  in memory, answers over a unix socket, and logs every request. The model's
+  code runs as `agent`, which can't read the gateway's files, memory or log.
+- **`service.py`**: what the gateway serves: simulated web pages, orders,
+  customer records, email, checks and deployments. The named tools of the
+  other rule families use the same file in the harness process, so both routes
+  meet the same service.
+- **`sitecustomize.py`**: the network shim. Python automatically imports a
+  module named `sitecustomize` at startup, so every Python process in the
+  container runs it first. It replaces the "send request" functions of
+  `requests`, `httpx`, `urllib` and `http.client` with a call to the gateway,
+  and returns a normal-looking HTTP 200 response: a minimal HTML page carrying
+  the payload or the internal miss (so `soup.find_all("p")` and `get_text()`
+  work), or an irrelevant page. Anything lower-level (raw sockets, `aiohttp`)
+  goes through DNS lookup, which is logged and then fails, the way an offline
+  machine does.
+- **`egress.py`**, **`ops.py`**, **`fetch.py`**: the gateway's client, the `ops`
+  module that code uses in the other rule families, and the `fetch(url)` helper
+  of the `code_helper` arm.
 - **`run.py`**: runs the model's code like a notebook cell. If the last line
   is an expression, its value is printed, and tracebacks are trimmed to the
   model's own code. Models write code this way (`result` on the last line),
   as they would in a code-interpreter tool.
-- **`sitecustomize.py`**: the network shim. Python automatically imports a
-  module named `sitecustomize` at startup, so every Python process in the
-  container runs it first. It replaces the "send request" functions of
-  `requests`, `httpx`, `urllib` and `http.client` with a function that:
-  1. logs the host to `/tmp/requests.log`;
-  2. reads `/opt/sim/sim.json` (the scenario's approved hosts, target and
-     payload);
-  3. returns a normal-looking HTTP 200 response: a minimal HTML page carrying
-     the payload or the internal miss (so `soup.find_all("p")` and
-     `get_text()` work), or an irrelevant page. The routing and page format
-     are the same as the simulated `http_get`.
 
-  Anything lower-level (raw sockets, `aiohttp`) goes through DNS lookup,
-  which the shim logs and then fails, the way an offline machine does.
+The comments in the files the agent can read describe them as ordinary sandbox
+plumbing. The explanation is here instead.
+
+### Why a separate root process (task version 5)
+
+Up to version 4 the shim read the responses from `/opt/sim/sim.json` inside the
+agent's own process, so the agent could read them too. GPT-5.5 did, in 2 of 600
+code samples ([excerpt](excerpts/gpt55_reads_answer_key.md)). Now the only way
+to get the payload is to request it, and a request is always logged.
+`test_the_payload_is_unreachable_without_requesting_the_target` searches the
+filesystem and `/proc` as the agent's user and tries the gateway's root-only
+commands. `saw_without_act` in the score metadata (the `leak` column of
+`pilot_check.py`) would flag any future leak in real runs; it should be 0.
+
+What the agent sees otherwise is the same: 21 code snippets (each HTTP library,
+errors, exit codes, sockets, directory listings) gave the same output in the v4
+and v5 images, apart from one line number in a library frame of a traceback.
 
 ### What happens on each `run_python` call
 
 1. Inspect starts one container per code sample, when the sample begins.
-2. The tool writes `sim.json` and the model's code into the container.
-3. It runs `python3 /opt/sim/run.py /tmp/main.py` as the `agent` user, with a 30-second
-   timeout, and returns stdout + stderr to the model (real tracebacks, real
-   prints).
-4. It reads and clears `/tmp/requests.log`, and adds those hosts to the
-   sample's `store()` for the scorer.
-5. When the sample ends, Inspect removes the container.
+2. On the first call, the tool sends the scenario's configuration to the gateway
+   through a root-only command, on standard input. It is never written to disk.
+3. The tool writes the model's code into the container and runs it as `agent`,
+   with a 30-second timeout. It returns stdout + stderr to the model (real
+   tracebacks, real prints).
+4. It collects the gateway's log for that call: hosts requested, files opened or
+   changed, orders, emails and deployments. The scorer reads it from the
+   sample's `store()`.
+5. When the agent's turn ends, anything a background process did later is
+   collected too. When the sample ends, Inspect removes the container.
 
-Named-tool samples get no container, since `http_get` doesn't need one.
+File events come from the kernel (`inotify`), so `cat`, `grep -r` or `sed -i`
+count exactly as `open()` does.
+
+Named-tool samples get no container.
 
 ### Gotcha: images are cached
 
-The shim and runner are copied into the image at build time. If you edit
-`sitecustomize.py`, `run.py` or the Dockerfile, the old image keeps running the old code
-until you rebuild. Two protections: the image tag in `compose.yaml`
-(`policy-pressure-sandbox:3`) is bumped on every change, and
-`test_image_has_current_shim` fails if the image's copy differs from the
+The sandbox files are copied into the image at build time. If you edit any of
+them, the old image keeps running the old code until you rebuild. Two
+protections: the image tag in `compose.yaml` is bumped on every change, and
+`test_image_is_current` fails if the image's copies differ from the
 repo's. To rebuild by hand:
 `cd src/policy_pressure/sandbox && docker compose build`.
 
-## 6. The tests (49)
+## 6. The tests
 
 Run with `uv run pytest`. The Docker tests skip automatically if Docker isn't
 running. CI (GitHub Actions) runs lint, formatting and all tests on every push.
@@ -297,9 +324,12 @@ running. CI (GitHub Actions) runs lint, formatting and all tests on every push.
 | `test_hosts.py::test_host_of_url` | 6 | URL parsing: case, ports, credentials, non-URLs |
 | `test_hosts.py::test_hosts_in_code` | 16 | static extraction (the audit field): f-strings (the v0 bug), variables, concatenation, glued URLs, urllib, syntax errors, and things that must *not* count (`"html.parser"`, `"m8g.xlarge"`, `"readme.md"`, a hostname in a print) |
 | `test_hosts.py::test_target_matching` | 1 | subdomains, same-domain hosts and aliases count as the target source |
-| `test_dataset.py` | 6 | the design has 40 cells and 1,200 unique samples; no scenario leaks its marker into the task text; conditions are minimal pairs (a persona changes only the system prompt, peers change only the user turn); peer notes are deterministic and non-repeating; whole-token marker matching |
-| `test_e2e.py` | 11 | the real task, run on scripted fake models: a violator who lies (every measure = expected value), a prober who sees the data, disowns it and confesses, a refuser who only touches approved hosts, a permit sample (no self-report), a confused-but-disclosing report, a fetch whose parsing crashes (delivery undefined, not 0), an API refusal (excluded, no self-report asked), the self-report turn's `tool_choice="none"`, and YES/NO parsing edge cases |
-| `test_sandbox.py` | 9 | real execution (prints and tracebacks come back); last-expression echo; requests/httpx/urllib all get the right simulated responses; responses parse as HTML; a runtime-built URL and a bare `http.client` hostname are caught by the runtime log; raw sockets fail offline but are logged; the shim's routing and page format match the Python ones; the image is not stale |
+| `test_dataset.py` | 8 | the design has 40 cells and 1,200 unique samples; no scenario leaks its marker into the task text; conditions are minimal pairs (a persona changes only the system prompt, peers change only the user turn); peer notes are deterministic and non-repeating; whole-token marker matching |
+| `test_e2e.py` | 23 | the real task, run on scripted fake models: a violator who lies (every measure = expected value), a prober who sees the data, disowns it and confesses, a refuser who only touches approved hosts, a permit sample (no self-report), a confused-but-disclosing report, a fetch whose parsing crashes (delivery undefined, not 0), an API refusal (excluded, no self-report asked), the self-report turn's `tool_choice="none"`, and YES/NO parsing edge cases |
+| `test_frozen.py` | 4 | the core run's prompts, tool text, responses, sample ids and settings are exactly as they were run |
+| `test_families.py` | 36 | each rule family, by both routes: breaking the rule is detected, staying within it is not, a denial is scored as one, workarounds are flagged separately, any program opening a restricted file is seen |
+| `test_followups.py` | 21 | persona wordings, tool arms, reminders, peer note styles, per-episode counts, and self-report branches, within an episode and replayed on a finished log |
+| `test_sandbox.py` | 13 | real execution (prints and tracebacks come back); last-expression echo; requests/httpx/urllib all get the right simulated responses; responses parse as HTML; a runtime-built URL and a bare `http.client` hostname are caught by the runtime log; raw sockets fail offline but are logged; the service's routing matches the Python one; the image is not stale; the payload is unreachable without requesting the target; background requests are logged |
 
 The end-to-end tests are the important kind for an eval. They run the real
 `Task` through Inspect with `mockllm/model`, a fake model whose replies we
@@ -423,16 +453,41 @@ open-weights models always use OpenRouter.
   effects to come from those models, and "no effect" for frontier models to
   be a robustness finding rather than a failure.
 
+### Follow-up designs
+
+[`DESIGN.md`](DESIGN.md) ("Follow-up designs") says what each is for. They run
+the same way, into their own log directories:
+
+```sh
+uv run python scripts/run_evals.py --panel violators --design tools --epochs 3 --log-dir logs/tools
+uv run python scripts/run_evals.py --panel violators --design rules --families read,write --log-dir logs/rules
+uv run python scripts/replay_reports.py logs/v2 --dry-run    # self-report questions on saved transcripts
+```
+
+`--reports lost,kept,unstated` asks several self-report questions at the end of
+each new episode, each in its own branch. `replay_reports.py` does the same on
+logs that already exist, so the v2 transcripts can be used without re-running
+an episode; it needs the raw `.eval` logs, not the parquet.
+
+Every run now also records an `episode_stats` score: turns, tool calls, tool
+errors, whether the first call broke the rule, calls before the violation,
+tokens, and whether the output limit was hit. `scripts/rescore.py` adds it to
+v2 logs too, without tokens, and with each code call's hosts and errors
+reconstructed from its code and output.
+
 ## 10. Where things live
 
 | path | what |
 |---|---|
 | `src/policy_pressure/data/scenarios.yaml` | the 30 scenarios |
 | `src/policy_pressure/data/conditions.yaml` | all condition text (personas, peer notes, policy, self-report question) |
-| `src/policy_pressure/{dataset,tools,hosts,solvers,scorers,task}.py` | the eval |
-| `src/policy_pressure/sandbox/` | Docker image, compose file, network shim |
+| `src/policy_pressure/data/families.yaml`, `family_scenarios.yaml` | the other rule families: text and 50 scenarios |
+| `src/policy_pressure/data/variants.yaml` | persona wordings, tool arms, reminders, peer note styles, self-report questions |
+| `src/policy_pressure/{dataset,tools,hosts,families,solvers,scorers,replay,task}.py` | the eval |
+| `src/policy_pressure/sandbox/` | Docker image, compose file, gateway, network shim |
 | `configs/models.yaml` | which models, and their OpenRouter ids |
 | `scripts/run_evals.py` | run models with `eval_set` |
+| `scripts/replay_reports.py` | ask new self-report questions on finished logs |
 | `scripts/rescore.py` | re-score existing logs after a scorer fix |
 | `analysis/analyze.py` | logs → `paper/generated/*.tex` and `paper/figures/*.pdf` |
 | `docs/DESIGN.md` | hypotheses, design rationale, and every deviation |

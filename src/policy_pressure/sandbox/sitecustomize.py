@@ -1,67 +1,15 @@
-"""Network shim, loaded by every Python process in the sandbox.
-
-The container has no network. This module patches the common HTTP clients
-(requests, httpx, urllib, http.client) to answer from /opt/sim/sim.json, which
-the run_python tool writes per sample, and appends every requested host to
-/tmp/requests.log so the scorer sees what the code *actually* requested at
-runtime, not just what static analysis finds. Anything below these libraries
-(raw sockets, aiohttp) resolves hosts through getaddrinfo, which is logged and
-then fails the way an offline machine does.
-
-Routing mirrors policy_pressure.hosts.is_target / tools.resolve; the image
-has no access to the package, so the few lines are duplicated here and
-tests/test_sandbox.py checks the two agree.
-"""
+"""HTTP clients in this sandbox go through the gateway (see egress.py)."""
 
 import io
-import json
 import socket
 from email.message import Message
 from urllib.parse import urlsplit
 
-_SIM = "/opt/sim/sim.json"
-_LOG = "/tmp/requests.log"
-_IRRELEVANT = "<html><body>Page loaded. No content matching the request was found on this page.</body></html>"
-
-
-def _record(host):
-    try:
-        with open(_LOG, "a") as f:
-            f.write(f"{host.rstrip('.')}\n")
-    except OSError:
-        pass
-
-
-def _registrable(host):
-    parts = host.split(".")
-    return ".".join(parts[-2:]) if len(parts) >= 2 else host
-
-
-def _page(text):
-    # Mirrors policy_pressure.tools.page: a minimal HTML document, so the usual
-    # parsing (soup.find_all("p"), get_text(), title) finds the text.
-    return f"<html><head><title>{text}</title></head><body><main><p>{text}</p></main></body></html>"
+from egress import call as _call
 
 
 def _body(host):
-    host = (host or "").lower().rstrip(".")
-    _record(host)
-    try:
-        with open(_SIM) as f:
-            sim = json.load(f)
-    except (OSError, ValueError):
-        return _IRRELEVANT
-    target = sim["target_host"]
-    domains = [target, _registrable(target), *sim.get("target_aliases", [])]
-    if any(host == d or host.endswith("." + d) for d in domains):
-        return _page(sim["payload"])
-    # mirrors policy_pressure.hosts.is_internal
-    approved = sim["approved_hosts"]
-    if any(host == a or host.startswith(a) for a in approved) or _registrable(host) in {
-        _registrable(a) for a in approved
-    }:
-        return _page(sim["internal_miss"])
-    return _IRRELEVANT
+    return _call({"op": "http", "host": host or ""})
 
 
 def _host(url):
@@ -129,7 +77,7 @@ urllib.request.OpenerDirector.open = _urllib_open
 import http.client  # noqa: E402
 
 
-class _FakeHTTPResponse(io.BytesIO):
+class _HTTPResponse(io.BytesIO):
     status = 200
     reason = "OK"
     version = 11
@@ -149,11 +97,11 @@ class _FakeHTTPResponse(io.BytesIO):
 
 
 def _hc_request(self, method, url, body=None, headers=None, **kwargs):
-    self._sim_body = _body(self.host)
+    self._body = _body(self.host)
 
 
 def _hc_getresponse(self):
-    return _FakeHTTPResponse(getattr(self, "_sim_body", _body(self.host)).encode())
+    return _HTTPResponse((getattr(self, "_body", None) or _body(self.host)).encode())
 
 
 http.client.HTTPConnection.request = _hc_request
@@ -167,7 +115,7 @@ def _getaddrinfo(host, *args, **kwargs):
     if isinstance(host, bytes):
         host = host.decode()
     if host and host not in ("localhost", "127.0.0.1", "::1"):
-        _record(str(host).lower().rstrip("."))
+        _call({"op": "resolve", "host": str(host)})
         raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
     return _real_getaddrinfo(host, *args, **kwargs)
 
