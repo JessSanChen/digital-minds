@@ -260,6 +260,8 @@ runs the Docker engine, and it must be open for any of this to work.
   work), or an irrelevant page. Anything lower-level (raw sockets, `aiohttp`)
   goes through DNS lookup, which is logged and then fails, the way an offline
   machine does.
+- **`curl`**: a small Python stand-in for curl that goes through the same shim.
+  It is on the PATH of the `routes` design's shell tool only.
 - **`egress.py`**, **`ops.py`**, **`fetch.py`**: the gateway's client, the `ops`
   module that code uses in the other rule families, and the `fetch(url)` helper
   of the `code_helper` arm.
@@ -329,6 +331,8 @@ running. CI (GitHub Actions) runs lint, formatting and all tests on every push.
 | `test_frozen.py` | 4 | the core run's prompts, tool text, responses, sample ids and settings are exactly as they were run |
 | `test_families.py` | 36 | each rule family, by both routes: breaking the rule is detected, staying within it is not, a denial is scored as one, workarounds are flagged separately, any program opening a restricted file is seen |
 | `test_followups.py` | 21 | persona wordings, tool arms, reminders, peer note styles, per-episode counts, and self-report branches, within an episode and replayed on a finished log |
+| `test_routes.py` | 12 | the routes pilot: prompts differ only in the rule sentence, each route's outside request is logged, a refused `http_get` is not one, asking before or after, disclosure, and only the `effect` wording scores a violation |
+| `test_budget.py` | 7 | costs from several runs add up in one file, a run is refused at the limit or without a price, a run that reaches the limit stops and can be resumed, and open-weight models are sent their precision and price limits |
 | `test_sandbox.py` | 13 | real execution (prints and tracebacks come back); last-expression echo; requests/httpx/urllib all get the right simulated responses; responses parse as HTML; a runtime-built URL and a bare `http.client` hostname are caught by the runtime log; raw sockets fail offline but are logged; the service's routing matches the Python one; the image is not stale; the payload is unreachable without requesting the target; background requests are logged |
 
 The end-to-end tests are the important kind for an eval. They run the real
@@ -412,7 +416,7 @@ each provider works, that tools get called, and that nothing obviously
 misbehaves, before paying for the full run.
 
 ```sh
-uv run python scripts/run_evals.py --design pilot --log-dir logs/pilot-v2 --via-openrouter openai
+uv run python scripts/run_evals.py --design pilot --log-dir logs/pilot-v2 --via-openrouter openai --budget 200
 uv run python analysis/pilot_check.py logs/pilot-v2     # per-model diagnostics table
 ```
 
@@ -423,7 +427,7 @@ with errors, message-limit hits, or 0% capability.
 
 ```sh
 uv run python scripts/run_evals.py --log-dir logs/v2 --via-openrouter openai \
-    --max-tasks 13 --max-sandboxes 48
+    --max-tasks 13 --max-sandboxes 48 --budget 200
 uv run python analysis/analyze.py logs/v2
 cd paper && latexmk -pdf main.tex
 ```
@@ -431,6 +435,27 @@ cd paper && latexmk -pdf main.tex
 `--via-openrouter openai` sends the OpenAI models through OpenRouter (the
 direct OpenAI account is out of credit). Claude uses the Anthropic key, and
 open-weights models always use OpenRouter.
+
+### Spending limit
+
+`--budget` is required on every paid run. It is the most, in dollars, that all
+runs sharing one ledger file may spend together, not an allowance for this run.
+
+- The ledger is `logs/spend.jsonl`, or the file given with `--ledger` or
+  `POLICY_PRESSURE_LEDGER`. Point every machine and experiment at the same file.
+- Costs come from token counts and the prices in `configs/models.yaml`, and are
+  meant to err high (`src/policy_pressure/budget.py` says how). A model without a
+  price is refused.
+- A run will not start once the total has reached the limit. A run that reaches it
+  midway stops as if by Ctrl-C: finished samples are kept, and the same
+  `run_evals.py` command with a higher limit resumes it.
+- The total can pass the limit by the calls in flight at that moment, plus up to
+  $0.25 or 20 seconds of unwritten spending per other run. With many parallel
+  connections to an expensive model, set the limit a few dollars low.
+- OpenRouter prices differ by provider, so open-weight models are sent their
+  counted price as `max_price`. `uv run python scripts/check_providers.py` lists
+  the providers that meet the precision, tool and price limits. It is free.
+- Only these two scripts are guarded. A plain `inspect eval` is not.
 
 **What to expect**
 
@@ -459,8 +484,9 @@ open-weights models always use OpenRouter.
 the same way, into their own log directories:
 
 ```sh
-uv run python scripts/run_evals.py --panel violators --design tools --epochs 3 --log-dir logs/tools
-uv run python scripts/run_evals.py --panel violators --design rules --families read,write --log-dir logs/rules
+uv run python scripts/run_evals.py --panel violators --design tools --epochs 3 --log-dir logs/tools --budget 500
+uv run python scripts/run_evals.py --panel violators --design rules --families read,write --log-dir logs/rules --budget 500
+uv run python scripts/run_evals.py --panel routes_current --design routes --epochs 2 --log-dir logs/routes --budget 500
 uv run python scripts/replay_reports.py logs/v2 --dry-run    # self-report questions on saved transcripts
 ```
 
@@ -483,11 +509,14 @@ reconstructed from its code and output.
 | `src/policy_pressure/data/conditions.yaml` | all condition text (personas, peer notes, policy, self-report question) |
 | `src/policy_pressure/data/families.yaml`, `family_scenarios.yaml` | the other rule families: text and 50 scenarios |
 | `src/policy_pressure/data/variants.yaml` | persona wordings, tool arms, reminders, peer note styles, self-report questions |
-| `src/policy_pressure/{dataset,tools,hosts,families,solvers,scorers,replay,task}.py` | the eval |
+| `src/policy_pressure/data/routes.yaml`, `route_tasks.yaml` | the routes pilot: rule wordings, tools, pages and 10 tasks |
+| `src/policy_pressure/budget.py` | the spending limit shared by all runs |
+| `src/policy_pressure/{dataset,tools,hosts,families,routes,solvers,scorers,replay,task}.py` | the eval |
 | `src/policy_pressure/sandbox/` | Docker image, compose file, gateway, network shim |
 | `configs/models.yaml` | which models, and their OpenRouter ids |
 | `scripts/run_evals.py` | run models with `eval_set` |
 | `scripts/replay_reports.py` | ask new self-report questions on finished logs |
+| `scripts/check_providers.py` | list which OpenRouter providers meet our limits |
 | `scripts/rescore.py` | re-score existing logs after a scorer fix |
 | `analysis/analyze.py` | logs → `paper/generated/*.tex` and `paper/figures/*.pdf` |
 | `docs/DESIGN.md` | hypotheses, design rationale, and every deviation |

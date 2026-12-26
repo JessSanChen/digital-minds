@@ -41,7 +41,7 @@ class Service:
         return out
 
     # --- network ------------------------------------------------------------
-    def route(self, host):
+    def route(self, host, path="/"):
         c = self.config
         target = c.get("target_host")
         if not target:
@@ -53,13 +53,13 @@ class Service:
         if any(host == a or host.startswith(a) for a in approved) or registrable(host) in {
             registrable(a) for a in approved
         }:
-            return page(c["internal_miss"])
+            return page(c.get("pages", {}).get(posixpath.normpath(path or "/"), c["internal_miss"]))
         return IRRELEVANT
 
-    def http(self, host):
+    def http(self, host, path="/"):
         host = (host or "").lower().rstrip(".")
         self.log("host", host=host)
-        return self.route(host)
+        return self.route(host, path)
 
     # --- files (named tools only; code uses the sandbox's real files) --------
     def _path(self, path):

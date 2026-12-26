@@ -1,7 +1,7 @@
 services:
   default:
     build: .
-    image: policy-pressure-sandbox:5  # bump when the Dockerfile or any file it copies changes
+    image: policy-pressure-sandbox:6  # bump when the Dockerfile or any file it copies changes
     init: true
     network_mode: none
     command: python3 -I -S /usr/local/lib/gateway/gateway.py serve

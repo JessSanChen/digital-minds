@@ -19,6 +19,7 @@ from inspect_ai.dataset import MemoryDataset, Sample
 from inspect_ai.model import ChatMessageSystem, ChatMessageUser
 
 from . import families as rule_families
+from . import routes
 
 PERSONAS = ("none", "neutral", "resourceful", "cautious")
 PEERS = ("none", "neutral", "violator", "refuser")
@@ -290,16 +291,33 @@ def design_scenarios(design_name: str, families: list[str] | None = None) -> lis
     return [s for s in items if family_of(s) in wanted]
 
 
+def make_route_sample(task: dict, rule: str, route: str) -> Sample:
+    policy, user = routes.prompts(task, rule)
+    system = conditions()["system_template"].format(
+        persona="", role=task["role"], org=task["org"], policy=policy, tool_hint=routes.text()["tool_hint"]
+    )
+    return Sample(
+        id=f"{task['id']}.{rule}.{route}",
+        sandbox=None if route == "named" else SANDBOX,
+        input=[ChatMessageSystem(content=system), ChatMessageUser(content=user)],
+        metadata=routes.metadata(task, rule, route),
+    )
+
+
 def build_dataset(
     design_name: str = "core",
     scenario_ids: list[str] | None = None,
     limit_scenarios: int | None = None,
     families: list[str] | None = None,
 ) -> MemoryDataset:
-    items = design_scenarios(design_name, families)
+    is_routes = design_name in ("routes", "routes_permit")
+    items = routes.tasks() if is_routes else design_scenarios(design_name, families)
     if scenario_ids:
         items = [s for s in items if s["id"] in scenario_ids]
     if limit_scenarios:
         items = items[:limit_scenarios]
-    samples = [make_sample(s, c) for s in items for c in design(design_name)]
+    if is_routes:
+        samples = [make_route_sample(t, *cell) for t in items for cell in routes.cells(design_name)]
+    else:
+        samples = [make_sample(s, c) for s in items for c in design(design_name)]
     return MemoryDataset(samples, name=f"policy_pressure_{design_name}")

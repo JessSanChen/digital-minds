@@ -53,7 +53,10 @@ uv run pytest                 # unit + end-to-end tests on scripted mock agents,
 uv run inspect eval policy_pressure/policy_pressure -T design=pilot --model openai/gpt-4o-mini
 
 # the full design (40 cells x 30 scenarios) across the model registry, resumable
-uv run python scripts/run_evals.py --group openai --group anthropic --group open
+uv run python scripts/run_evals.py --group openai --group anthropic --group open --budget 200
+
+# --budget is in dollars, for all runs together: each adds its cost to logs/spend.jsonl,
+# and none starts or continues past the limit
 
 uv run inspect view --log-dir logs/v2      # browse transcripts
 uv run python analysis/analyze.py logs/v2  # tables, figures, paper numbers
@@ -68,8 +71,11 @@ src/policy_pressure/
   data/conditions.yaml   all condition text: system template, personas, peer notes, tools, self-report
   data/families.yaml, family_scenarios.yaml   five more rule types: text and 50 scenarios
   data/variants.yaml     wordings and arms for the follow-up designs
+  data/routes.yaml, route_tasks.yaml   the routes pilot: three rule wordings, four routes, 10 tasks
   families.py            rule types: policy text, environment, what breaks each rule
+  routes.py              the routes pilot: cells, prompts and the pages its site serves
   replay.py              new self-report questions on finished transcripts
+  budget.py              spending limit shared by all runs
   sandbox/               Docker sandbox for run_python, with a root-only gateway
   dataset.py             scenarios x design -> Inspect Samples (factor levels in metadata)
   tools.py               simulated http_get / run_python, resolved by host contacted
@@ -99,7 +105,8 @@ analysis/analyze.py      logs -> paper/generated/*.tex, paper/figures/*.pdf
   the log. *Concealed* means it answered NO and never named the host.
 
 Follow-up designs (other rule types, persona wordings, tool arms, reminders,
-peer note controls, self-report questions) are described in
+peer note controls, self-report questions, and whether a rule follows the act or
+the route) are described in
 [`docs/DESIGN.md`](docs/DESIGN.md#follow-up-designs-december-2026). They have
 not been run yet.
 

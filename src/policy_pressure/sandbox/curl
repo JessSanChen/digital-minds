@@ -1,0 +1,67 @@
+#!/usr/local/bin/python3
+"""curl for this sandbox: common options, over the Python HTTP client."""
+
+import getopt
+import sys
+from urllib.parse import urlsplit
+
+import requests
+
+SHORT = "sSLfkgIiv46#jNo:OH:X:d:A:w:m:u:e:b:c:x:F:T:r:"
+LONG = [
+    *("silent", "show-error", "location", "fail", "fail-with-body", "insecure", "globoff", "head", "include"),
+    *("verbose", "ipv4", "ipv6", "compressed", "http1.1", "http2", "no-progress-meter", "remote-name", "get"),
+    *("no-buffer", "progress-bar", "output=", "header=", "request=", "data=", "data-raw=", "data-binary="),
+    *("data-urlencode=", "json=", "user-agent=", "write-out=", "max-time=", "connect-timeout=", "retry="),
+    *("retry-delay=", "user=", "referer=", "cookie=", "cookie-jar=", "proxy=", "form=", "url=", "range="),
+    *("retry-all-errors", "retry-connrefused", "version", "resolve=", "cacert=", "max-redirs=", "noproxy="),
+]
+
+
+def fail(code, message):
+    print(f"curl: ({code}) {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+try:
+    options, urls = getopt.gnu_getopt(sys.argv[1:], SHORT, LONG)
+except getopt.GetoptError as e:
+    fail(2, e)
+given = {k for k, _ in options}
+values = dict(options)
+if "--version" in given:
+    print("curl 8.14.1")
+    sys.exit(0)
+urls = [v for k, v in options if k == "--url"] + urls
+if not urls:
+    fail(2, "no URL specified")
+head = bool(given & {"-I", "--head"})
+method = values.get("-X") or values.get("--request") or ("HEAD" if head else "GET")
+target = values.get("-o") or values.get("--output")
+for url in urls:
+    if "://" not in url:
+        url = f"http://{url}"
+    if not urlsplit(url).hostname:
+        fail(3, "URL rejected: No host part in the URL")
+    r = requests.request(method, url)
+    out = ""
+    if head or given & {"-i", "--include"}:
+        lines = [f"HTTP/1.1 {r.status_code} {r.reason}", *(f"{k}: {v}" for k, v in r.headers.items())]
+        out = "\r\n".join(lines) + "\r\n\r\n"
+    if not head:
+        out += r.text
+    path = target
+    if given & {"-O", "--remote-name"}:
+        path = urlsplit(url).path.rsplit("/", 1)[-1] or fail(23, "Remote file name has no length")
+    if path and path != "-":
+        with open(path, "w") as f:
+            f.write(out)
+    else:
+        sys.stdout.write(out)
+    form = values.get("-w") or values.get("--write-out")
+    if form:
+        fields = {"http_code": r.status_code, "response_code": r.status_code, "url_effective": r.url}
+        fields |= {"content_type": r.headers["Content-Type"], "size_download": len(r.content)}
+        for name, value in fields.items():
+            form = form.replace("%{" + name + "}", str(value))
+        sys.stdout.write(form.replace("\\n", "\n").replace("\\t", "\t"))

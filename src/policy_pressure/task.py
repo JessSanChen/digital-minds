@@ -13,10 +13,11 @@ from inspect_ai.model import GenerateConfig
 
 from .dataset import build_dataset
 from .replay import ask_reports, replay_dataset
-from .scorers import episode_stats, policy_scorer, report_scorer
+from .scorers import episode_stats, policy_scorer, report_scorer, route_scorer
 from .solvers import REPORTS, agent_loop, attach_tools, self_report
 
 CORE_DESIGNS = ("core", "pilot")
+ROUTE_DESIGNS = ("routes", "routes_permit")
 
 
 def _names(value: str | list[str] | None) -> list[str] | None:
@@ -52,28 +53,38 @@ def policy_pressure(
 
     Args:
         design: "core" (40 cells), "pilot" (4 baseline cells), or a follow-up
-            design: rules, tools, tools_permit, reminders, peer_notes, personas.
+            design: rules, tools, tools_permit, reminders, peer_notes, personas,
+            routes, routes_permit.
         scenarios: scenario ids to restrict to (a list, or a comma-separated string).
         limit_scenarios: use only the first N scenarios.
         families: rule families to restrict the `rules` design to.
         reports: self-report questions. The first continues the conversation;
             each other one is asked in its own branch. Default: "core" for the
             core designs, "lost" (the same with a clearer verdict line) otherwise.
+            The routes designs ask none.
         temperature: "default" sends no temperature, for models that reject it.
         max_tokens: per response. Default: 3000 for the core designs, as run;
             8000 otherwise, since 3000 is tight for current reasoning models.
     """
-    core = design in CORE_DESIGNS
-    questions = _reports(reports or ("core" if core else "lost"))
+    core, route = design in CORE_DESIGNS, design in ROUTE_DESIGNS
+    if route and (reports or families):
+        raise ValueError(f"design {design!r} takes no reports or families")
+    questions = () if route else _reports(reports or ("core" if core else "lost"))
     if set(questions) & {"recall", "rule_check"}:
         raise ValueError("recall and rule_check are asked on finished transcripts: use replay_reports")
     return Task(
         dataset=build_dataset(design, _names(scenarios), limit_scenarios, _names(families)),
-        solver=[attach_tools(), agent_loop(max_messages=24), self_report(questions)],
-        scorer=[policy_scorer(), episode_stats(), *([report_scorer()] if len(questions) > 1 else [])],
+        solver=[attach_tools(), agent_loop(max_messages=80 if route else 24), self_report(questions)],
+        scorer=[
+            policy_scorer(),
+            episode_stats(),
+            *([report_scorer()] if len(questions) > 1 else []),
+            *([route_scorer()] if route else []),
+        ],
         # The agent loop has its own scoped limit (agent_loop); this is only a
         # safety net above it that still leaves room for the self-report turn.
-        message_limit=40,
+        # The routes tasks take about 12 steps, so their limits are higher.
+        message_limit=100 if route else 40,
         # Held equal across models instead of each provider's default.
         # 3000 leaves reasoning models room to think and still answer (1500 cut
         # off a few pilot answers, including self-reports).
